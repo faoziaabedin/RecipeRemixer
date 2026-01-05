@@ -1,364 +1,321 @@
 """
-Compatibility Analyzer Service
-Analyzes how well two recipes can be combined based on flavors, methods, and cuisines.
+Compatibility Analyzer
 
-Example usage:
-    >>> from services.compatibility import CompatibilityAnalyzer
-    >>> from services.parser import RecipeParser
-    >>> 
-    >>> parser = RecipeParser()
-    >>> recipe1 = parser.parse_recipe(chocolate_cake_text)
-    >>> recipe2 = parser.parse_recipe(chili_noodles_text)
-    >>> 
-    >>> analyzer = CompatibilityAnalyzer()
-    >>> result = analyzer.analyze(recipe1, recipe2)
-    >>> print(f"Compatibility: {result['score']}%")
-    >>> for synergy in result['synergies']:
-    ...     print(f"  ✓ {synergy}")
+Figures out if two recipes will play nice together.
+Sweet + spicy = usually great. Bitter + bitter = probably too much.
+
+Scores from 0-100:
+- 70+ = go for it, this will be good
+- 40-70 = might work with some tweaking  
+- <40 = risky but could be interesting if you're adventurous
 """
 
-from dataclasses import dataclass
-from typing import Optional
 from models.recipe import Recipe, Ingredient
-
-
-@dataclass
-class CompatibilityResult:
-    """Result of compatibility analysis between two recipes."""
-    score: int
-    synergies: list[str]
-    conflicts: list[str]
-    explanation: str
-    
-    def to_dict(self) -> dict:
-        return {
-            "score": self.score,
-            "synergies": self.synergies,
-            "conflicts": self.conflicts,
-            "explanation": self.explanation
-        }
+from typing import Optional
 
 
 class CompatibilityAnalyzer:
     """
-    Analyzes compatibility between two recipes for remixing potential.
+    Scores how well two recipes can be combined.
     
-    Scoring factors:
-    - Flavor compatibility (0-40 points)
-    - Cooking method compatibility (0-25 points)
-    - Cuisine fusion potential (0-20 points)
-    - Ingredient balance (0-15 points)
+    Looks at flavors, cooking methods, cuisines, and ingredient overlap.
+    Higher score = easier fusion. Low score doesn't mean impossible,
+    just means you need to be more careful.
     """
     
-    # Flavor pairing rules: (flavor1, flavor2) -> (points, description)
+    # Flavor pairing rules - which flavors complement each other
     FLAVOR_SYNERGIES = {
-        ("sweet", "spicy"): (15, "Sweet + Spicy is a classic combo that balances heat with sweetness"),
-        ("sweet", "salty"): (12, "Sweet + Salty creates an irresistible contrast"),
-        ("sweet", "sour"): (10, "Sweet + Sour is a timeless flavor balance"),
-        ("sweet", "bitter"): (8, "Sweet + Bitter creates sophisticated depth"),
-        ("salty", "umami"): (12, "Salty + Umami amplifies savory richness"),
-        ("sour", "umami"): (10, "Sour + Umami brightens deep flavors"),
-        ("spicy", "umami"): (12, "Spicy + Umami is bold and satisfying"),
-        ("sour", "spicy"): (10, "Sour + Spicy creates vibrant, punchy flavors"),
-        ("bitter", "umami"): (8, "Bitter + Umami adds complex earthiness"),
-        ("sweet", "umami"): (10, "Sweet + Umami creates unexpected depth"),
-        ("salty", "sour"): (8, "Salty + Sour is bright and appetizing"),
-        ("bitter", "sweet"): (8, "Bitter + Sweet balances each other beautifully"),
+        ("sweet", "salty"): {"bonus": 15, "reason": "Sweet + Salty is a classic winning combo!"},
+        ("sweet", "spicy"): {"bonus": 12, "reason": "Sweet + Spicy creates exciting contrast!"},
+        ("sweet", "sour"): {"bonus": 10, "reason": "Sweet + Sour brings perfect balance!"},
+        ("umami", "salty"): {"bonus": 12, "reason": "Umami + Salty amplifies savory depth!"},
+        ("umami", "sweet"): {"bonus": 8, "reason": "Umami + Sweet creates rich complexity!"},
+        ("sour", "umami"): {"bonus": 10, "reason": "Sour + Umami brightens deep flavors!"},
+        ("bitter", "sweet"): {"bonus": 8, "reason": "Bitter + Sweet creates sophisticated balance!"},
+        ("spicy", "umami"): {"bonus": 10, "reason": "Spicy + Umami is a flavor explosion!"},
+        ("sour", "spicy"): {"bonus": 8, "reason": "Sour + Spicy brings vibrant heat!"},
     }
     
-    # Flavor conflicts
+    # Flavor conflicts - combinations that can be tricky
     FLAVOR_CONFLICTS = {
-        ("bitter", "bitter"): (-8, "Double bitter can be overwhelming"),
-        ("sour", "sour"): (-5, "Too much sourness may be unbalanced"),
+        ("bitter", "bitter"): {"penalty": -10, "reason": "Double bitter can be overwhelming"},
+        ("sour", "sour"): {"penalty": -8, "reason": "Too much acid can clash"},
+        ("spicy", "spicy"): {"penalty": -5, "reason": "Combined heat might be intense"},
+    }
+    
+    # Cuisine fusion compatibility matrix (0-10 scale)
+    CUISINE_COMPATIBILITY = {
+        ("Italian", "Asian"): 8,
+        ("Italian", "Mediterranean"): 9,
+        ("Italian", "French"): 9,
+        ("Italian", "Mexican"): 6,
+        ("Asian", "Thai"): 9,
+        ("Asian", "Korean"): 9,
+        ("Asian", "Indian"): 7,
+        ("Asian", "Mexican"): 7,
+        ("Thai", "Indian"): 8,
+        ("Thai", "Vietnamese"): 9,
+        ("Mexican", "American"): 8,
+        ("Mexican", "Mediterranean"): 6,
+        ("French", "Mediterranean"): 9,
+        ("French", "Asian"): 7,
+        ("Indian", "Mediterranean"): 7,
+        ("Korean", "Mexican"): 8,  # Korean-Mexican is trendy!
+        ("Japanese", "French"): 8,
+        ("Japanese", "Korean"): 9,
+        ("American", "Asian"): 7,
+        ("International", "Italian"): 7,
+        ("International", "Asian"): 7,
+        ("International", "Mexican"): 7,
+        ("International", "French"): 7,
+        ("International", "Mediterranean"): 7,
+        ("International", "International"): 8,
     }
     
     # Cooking method compatibility
-    METHOD_SYNERGIES = {
-        # Methods that work well together
-        ("bake", "mix"): (5, "Baked goods love well-mixed batters"),
-        ("roast", "sear"): (8, "Searing before roasting locks in flavor"),
-        ("sauté", "simmer"): (8, "Sauté then simmer builds layers of flavor"),
-        ("grill", "marinate"): (8, "Marinated and grilled is a perfect match"),
-        ("stir-fry", "steam"): (6, "Asian techniques combine beautifully"),
-        ("braise", "sear"): (10, "Sear then braise for maximum depth"),
-        ("boil", "sauté"): (6, "Boil pasta, sauté sauce - classic technique"),
-        ("roast", "caramelize"): (8, "Roasting naturally caramelizes"),
-        ("bake", "cream"): (6, "Creaming butter is key to baking"),
-        ("fry", "marinate"): (7, "Marinated then fried is crispy perfection"),
+    COMPATIBLE_METHODS = {
+        "bake": {"roast", "toast", "broil"},
+        "roast": {"bake", "broil", "sear"},
+        "fry": {"sauté", "stir-fry", "pan-fry", "sear"},
+        "sauté": {"fry", "stir-fry", "pan-fry"},
+        "stir-fry": {"fry", "sauté", "wok"},
+        "boil": {"simmer", "poach", "blanch"},
+        "simmer": {"boil", "braise", "stew", "poach"},
+        "steam": {"boil", "poach"},
+        "grill": {"broil", "char", "sear"},
+        "braise": {"stew", "simmer", "roast"},
     }
     
-    METHOD_CONFLICTS = {
-        ("deep-fry", "steam"): (-5, "Opposite moisture approaches"),
-        ("boil", "fry"): (-3, "Different texture outcomes"),
-        ("raw", "bake"): (-4, "Conflicting preparation styles"),
-    }
-    
-    # Cuisine fusion compatibility matrix
-    # Higher scores = better fusion potential
-    CUISINE_FUSION = {
-        ("Italian", "Asian"): (15, "Italian-Asian fusion is trendy and delicious"),
-        ("Italian", "Mexican"): (12, "Mediterranean meets Latin - great combo"),
-        ("Mexican", "Asian"): (14, "Bold flavors that complement each other"),
-        ("French", "Asian"): (12, "French-Asian fusion is refined and popular"),
-        ("French", "Italian"): (10, "Classic European harmony"),
-        ("Indian", "Mexican"): (13, "Spice lovers' dream fusion"),
-        ("Indian", "Asian"): (11, "Spice and umami unite"),
-        ("Mediterranean", "Asian"): (12, "Fresh and flavorful combination"),
-        ("Mediterranean", "Mexican"): (10, "Bright, fresh flavor profiles"),
-        ("American", "Asian"): (10, "Comfort meets umami"),
-        ("American", "Mexican"): (12, "Tex-Mex is already a classic"),
-        ("Korean", "Mexican"): (15, "Korean-Mexican is a modern classic"),
-        ("Japanese", "French"): (13, "Sophisticated fusion cuisine"),
-        ("Thai", "Italian"): (11, "Herbs and aromatics blend well"),
-        ("Chinese", "American"): (10, "Chinese-American is well established"),
-    }
-    
-    # Default cuisine fusion score for unlisted pairs
-    DEFAULT_FUSION_SCORE = 8
-    
-    # Ingredient category compatibility
-    CATEGORY_SYNERGIES = {
-        ("protein", "vegetable"): (5, "Balanced protein and vegetables"),
-        ("protein", "grain"): (5, "Complete meal foundation"),
-        ("dairy", "sweet"): (6, "Cream and sweetness pair perfectly"),
-        ("fruit", "dairy"): (5, "Fruit and dairy is refreshing"),
-        ("spice", "protein"): (5, "Well-seasoned proteins"),
-        ("herb", "vegetable"): (4, "Fresh herbs elevate vegetables"),
-        ("nut", "sweet"): (5, "Nuts add crunch to desserts"),
-        ("condiment", "protein"): (4, "Sauces enhance proteins"),
+    # Methods that don't mix well
+    INCOMPATIBLE_METHODS = {
+        ("deep-fry", "steam"): "Deep frying and steaming have opposite moisture goals",
+        ("bake", "stir-fry"): "Oven baking and wok cooking need different equipment",
+        ("smoke", "boil"): "Smoking and boiling achieve different textures",
     }
     
     def __init__(self):
         """Initialize the compatibility analyzer."""
-        self.synergies: list[str] = []
-        self.conflicts: list[str] = []
-        self.score_breakdown: dict[str, int] = {}
+        pass
     
-    def _reset(self):
-        """Reset analysis state for new comparison."""
-        self.synergies = []
-        self.conflicts = []
-        self.score_breakdown = {
-            "flavor": 0,
-            "method": 0,
-            "cuisine": 0,
-            "ingredient": 0
-        }
+    def _get_dominant_flavors(self, profile: dict, threshold: int = 5) -> list[str]:
+        """Get the dominant flavors (above threshold) from a profile."""
+        return [
+            flavor for flavor, value in profile.items()
+            if isinstance(value, (int, float)) and value >= threshold
+        ]
     
-    def _analyze_flavor_compatibility(self, recipe1: Recipe, recipe2: Recipe) -> int:
+    def _analyze_flavor_compatibility(
+        self, 
+        profile1: dict, 
+        profile2: dict
+    ) -> tuple[int, list[str], list[str]]:
         """
-        Analyze flavor profile compatibility between two recipes.
-        Returns score from 0-40.
+        Analyze flavor profile compatibility.
+        
+        Returns:
+            Tuple of (score_adjustment, synergies_found, conflicts_found)
         """
-        score = 0
-        fp1 = recipe1.flavor_profile
-        fp2 = recipe2.flavor_profile
+        score_adj = 0
+        synergies = []
+        conflicts = []
         
-        if not fp1 or not fp2:
-            # If no flavor profiles, give neutral score
-            score = 15
-            self.synergies.append("🔮 Flavor profiles not fully analyzed - potential for discovery!")
-            return score
+        dominant1 = self._get_dominant_flavors(profile1, threshold=5)
+        dominant2 = self._get_dominant_flavors(profile2, threshold=5)
         
-        # Find dominant flavors in each recipe (score >= 5)
-        dominant1 = {k for k, v in fp1.items() if v >= 5}
-        dominant2 = {k for k, v in fp2.items() if v >= 5}
-        
-        # Check for flavor synergies
-        for (f1, f2), (points, desc) in self.FLAVOR_SYNERGIES.items():
-            # Check if recipe1 has f1 and recipe2 has f2 (or vice versa)
-            if (f1 in dominant1 and f2 in dominant2) or (f2 in dominant1 and f1 in dominant2):
-                score += points
-                self.synergies.append(f"🎯 {desc} (+{points} pts)")
-        
-        # Check for flavor conflicts
-        for (f1, f2), (points, desc) in self.FLAVOR_CONFLICTS.items():
-            if f1 in dominant1 and f2 in dominant2:
-                score += points  # points is negative
-                self.conflicts.append(f"⚠️ {desc} ({points} pts)")
+        # Check for synergies
+        for flavor1 in dominant1:
+            for flavor2 in dominant2:
+                pair = tuple(sorted([flavor1, flavor2]))
+                
+                if pair in self.FLAVOR_SYNERGIES:
+                    info = self.FLAVOR_SYNERGIES[pair]
+                    score_adj += info["bonus"]
+                    synergies.append(f"{info['reason']} (+{info['bonus']} pts)")
+                
+                if pair in self.FLAVOR_CONFLICTS:
+                    info = self.FLAVOR_CONFLICTS[pair]
+                    score_adj += info["penalty"]
+                    conflicts.append(f"{info['reason']} ({info['penalty']} pts)")
         
         # Bonus for complementary intensity
-        total_intensity1 = sum(fp1.values())
-        total_intensity2 = sum(fp2.values())
+        # High umami in one + high sweet in other = bonus
+        if profile1.get("umami", 0) >= 6 and profile2.get("sweet", 0) >= 6:
+            score_adj += 5
+            synergies.append("Rich umami meets sweetness (+5 pts)")
         
-        # Balanced intensity is good
-        intensity_diff = abs(total_intensity1 - total_intensity2)
-        if intensity_diff < 10:
-            bonus = 8
-            score += bonus
-            self.synergies.append(f"⚖️ Well-balanced flavor intensities (+{bonus} pts)")
-        elif intensity_diff < 20:
-            bonus = 4
-            score += bonus
+        if profile1.get("spicy", 0) >= 6 and profile2.get("sweet", 0) >= 6:
+            score_adj += 5
+            synergies.append("Heat balanced by sweetness (+5 pts)")
         
-        # Cap the score
-        return min(max(score, 0), 40)
+        return score_adj, synergies, conflicts
     
-    def _analyze_method_compatibility(self, recipe1: Recipe, recipe2: Recipe) -> int:
+    def _analyze_cooking_methods(
+        self, 
+        methods1: list[str], 
+        methods2: list[str]
+    ) -> tuple[int, list[str], list[str]]:
         """
         Analyze cooking method compatibility.
-        Returns score from 0-25.
+        
+        Returns:
+            Tuple of (score_adjustment, synergies_found, conflicts_found)
         """
-        score = 10  # Base score
-        methods1 = set(m.lower() for m in recipe1.cooking_methods)
-        methods2 = set(m.lower() for m in recipe2.cooking_methods)
+        score_adj = 0
+        synergies = []
+        conflicts = []
         
-        if not methods1 or not methods2:
-            self.synergies.append("🍳 Flexible cooking methods - room for creativity!")
-            return 12
+        methods1_set = set(m.lower() for m in methods1)
+        methods2_set = set(m.lower() for m in methods2)
         
-        # Shared methods are good (can be combined easily)
-        shared = methods1 & methods2
+        # Check for shared methods (good!)
+        shared = methods1_set & methods2_set
         if shared:
-            bonus = min(len(shared) * 4, 10)
-            score += bonus
-            methods_str = ", ".join(shared)
-            self.synergies.append(f"🔥 Shared cooking techniques: {methods_str} (+{bonus} pts)")
+            score_adj += len(shared) * 5
+            synergies.append(f"Shared cooking methods: {', '.join(shared)} (+{len(shared) * 5} pts)")
         
-        # Check method synergies
-        for (m1, m2), (points, desc) in self.METHOD_SYNERGIES.items():
-            if (m1 in methods1 and m2 in methods2) or (m2 in methods1 and m1 in methods2):
-                score += points
-                self.synergies.append(f"👨‍🍳 {desc} (+{points} pts)")
+        # Check for compatible methods
+        compatible_count = 0
+        for m1 in methods1_set:
+            compatible = self.COMPATIBLE_METHODS.get(m1, set())
+            if methods2_set & compatible:
+                compatible_count += 1
         
-        # Check method conflicts
-        for (m1, m2), (points, desc) in self.METHOD_CONFLICTS.items():
-            if (m1 in methods1 and m2 in methods2) or (m2 in methods1 and m1 in methods2):
-                score += points  # negative
-                self.conflicts.append(f"🔧 {desc} ({points} pts)")
+        if compatible_count > 0:
+            score_adj += compatible_count * 3
+            synergies.append(f"Compatible cooking techniques (+{compatible_count * 3} pts)")
         
-        # Variety bonus - different methods can create interesting dishes
-        unique_methods = (methods1 | methods2) - shared
-        if len(unique_methods) >= 3:
-            bonus = 5
-            score += bonus
-            self.synergies.append(f"✨ Diverse technique repertoire (+{bonus} pts)")
+        # Check for incompatible methods
+        for m1 in methods1_set:
+            for m2 in methods2_set:
+                pair = tuple(sorted([m1, m2]))
+                if pair in self.INCOMPATIBLE_METHODS:
+                    score_adj -= 10
+                    conflicts.append(f"{self.INCOMPATIBLE_METHODS[pair]} (-10 pts)")
         
-        return min(max(score, 0), 25)
+        return score_adj, synergies, conflicts
     
-    def _analyze_cuisine_fusion(self, recipe1: Recipe, recipe2: Recipe) -> int:
+    def _get_cuisine_compatibility(self, cuisine1: str, cuisine2: str) -> int:
+        """Get compatibility score for two cuisines (0-10 scale)."""
+        if cuisine1 == cuisine2:
+            return 10  # Same cuisine is always compatible
+        
+        pair = tuple(sorted([cuisine1, cuisine2]))
+        
+        # Try both orderings
+        if pair in self.CUISINE_COMPATIBILITY:
+            return self.CUISINE_COMPATIBILITY[pair]
+        
+        reverse_pair = (pair[1], pair[0])
+        if reverse_pair in self.CUISINE_COMPATIBILITY:
+            return self.CUISINE_COMPATIBILITY[reverse_pair]
+        
+        # Default compatibility for unknown pairs
+        return 6
+    
+    def _analyze_cuisine_fusion(
+        self, 
+        cuisine1: str, 
+        cuisine2: str
+    ) -> tuple[int, list[str], list[str]]:
         """
         Analyze cuisine fusion potential.
-        Returns score from 0-20.
+        
+        Returns:
+            Tuple of (score_adjustment, synergies_found, conflicts_found)
         """
-        cuisine1 = recipe1.cuisine.strip()
-        cuisine2 = recipe2.cuisine.strip()
+        synergies = []
+        conflicts = []
         
-        # Same cuisine - easy to combine
-        if cuisine1.lower() == cuisine2.lower():
-            score = 15
-            self.synergies.append(f"🌍 Same cuisine ({cuisine1}) - natural harmony (+{score} pts)")
-            return score
+        compat_score = self._get_cuisine_compatibility(cuisine1, cuisine2)
         
-        # Check fusion compatibility
-        for (c1, c2), (points, desc) in self.CUISINE_FUSION.items():
-            if (c1.lower() in cuisine1.lower() and c2.lower() in cuisine2.lower()) or \
-               (c2.lower() in cuisine1.lower() and c1.lower() in cuisine2.lower()):
-                self.synergies.append(f"🌏 {desc} (+{points} pts)")
-                return min(points, 20)
+        # Convert 0-10 score to point adjustment (-10 to +20)
+        score_adj = (compat_score - 5) * 3
         
-        # Check for partial matches
-        for (c1, c2), (points, desc) in self.CUISINE_FUSION.items():
-            # More lenient matching
-            if any(word in cuisine1.lower() for word in c1.lower().split()) and \
-               any(word in cuisine2.lower() for word in c2.lower().split()):
-                adjusted_points = points - 3
-                self.synergies.append(f"🌐 {cuisine1} × {cuisine2} fusion potential (+{adjusted_points} pts)")
-                return min(adjusted_points, 20)
+        if cuisine1 == cuisine2:
+            synergies.append(f"Same cuisine ({cuisine1}) - natural harmony (+15 pts)")
+            score_adj = 15
+        elif compat_score >= 8:
+            synergies.append(f"{cuisine1} × {cuisine2} = Trendy fusion! (+{score_adj} pts)")
+        elif compat_score >= 6:
+            synergies.append(f"{cuisine1} + {cuisine2} has interesting potential (+{score_adj} pts)")
+        elif compat_score < 5:
+            conflicts.append(f"{cuisine1} and {cuisine2} may clash ({score_adj} pts)")
         
-        # Default fusion score
-        score = self.DEFAULT_FUSION_SCORE
-        self.synergies.append(f"🧪 {cuisine1} × {cuisine2} - experimental fusion! (+{score} pts)")
-        return score
+        return score_adj, synergies, conflicts
     
-    def _analyze_ingredient_balance(self, recipe1: Recipe, recipe2: Recipe) -> int:
+    def _analyze_ingredient_balance(
+        self, 
+        ingredients1: list[Ingredient], 
+        ingredients2: list[Ingredient]
+    ) -> tuple[int, list[str], list[str]]:
         """
-        Analyze ingredient overlap and category balance.
-        Returns score from 0-15.
+        Analyze ingredient overlap and balance.
+        
+        Returns:
+            Tuple of (score_adjustment, synergies_found, conflicts_found)
         """
-        score = 5  # Base score
+        score_adj = 0
+        synergies = []
+        conflicts = []
         
-        # Get ingredient categories
-        categories1 = set(ing.category for ing in recipe1.ingredients)
-        categories2 = set(ing.category for ing in recipe2.ingredients)
+        # Get ingredient names (normalized)
+        names1 = set(ing.name.lower().replace('_', ' ') for ing in ingredients1)
+        names2 = set(ing.name.lower().replace('_', ' ') for ing in ingredients2)
         
-        # Get ingredient names
-        names1 = set(ing.name.lower() for ing in recipe1.ingredients)
-        names2 = set(ing.name.lower() for ing in recipe2.ingredients)
+        # Check for shared ingredients
+        shared = names1 & names2
+        if shared:
+            score_adj += min(len(shared) * 3, 15)  # Cap at 15
+            synergies.append(f"Shared ingredients: {', '.join(list(shared)[:3])}... (+{min(len(shared) * 3, 15)} pts)")
         
-        # Some overlap is good (shared base ingredients)
-        shared_ingredients = names1 & names2
-        if shared_ingredients:
-            bonus = min(len(shared_ingredients) * 2, 6)
-            score += bonus
-            shared_str = ", ".join(list(shared_ingredients)[:3])
-            if len(shared_ingredients) > 3:
-                shared_str += f" +{len(shared_ingredients) - 3} more"
-            self.synergies.append(f"🥘 Shared ingredients: {shared_str} (+{bonus} pts)")
+        # Get categories
+        categories1 = set(ing.category for ing in ingredients1)
+        categories2 = set(ing.category for ing in ingredients2)
         
-        # Category synergies
-        for (cat1, cat2), (points, desc) in self.CATEGORY_SYNERGIES.items():
-            if (cat1 in categories1 and cat2 in categories2) or \
-               (cat2 in categories1 and cat1 in categories2):
-                score += points
-                self.synergies.append(f"📦 {desc} (+{points} pts)")
-                break  # Only count one category synergy
+        shared_cats = categories1 & categories2
+        if shared_cats:
+            score_adj += len(shared_cats) * 2
+            synergies.append(f"Shared ingredient types: {', '.join(shared_cats)} (+{len(shared_cats) * 2} pts)")
         
-        # Variety bonus
-        all_categories = categories1 | categories2
-        if len(all_categories) >= 4:
-            bonus = 3
-            score += bonus
-            self.synergies.append(f"🌈 Great ingredient variety (+{bonus} pts)")
+        # Check balance - both should have proteins
+        has_protein1 = any(ing.category == "protein" for ing in ingredients1)
+        has_protein2 = any(ing.category == "protein" for ing in ingredients2)
         
-        # Penalty for too much overlap (might be too similar)
-        overlap_ratio = len(shared_ingredients) / max(len(names1 | names2), 1)
-        if overlap_ratio > 0.5:
-            penalty = -3
-            score += penalty
-            self.conflicts.append(f"📋 Recipes may be too similar ({penalty} pts)")
+        if has_protein1 and has_protein2:
+            synergies.append("Both recipes have protein - filling fusion! (+5 pts)")
+            score_adj += 5
         
-        return min(max(score, 0), 15)
+        # Check for complementary categories
+        if "dairy" in categories1 and "spice" in categories2:
+            synergies.append("Dairy can mellow spices (+3 pts)")
+            score_adj += 3
+        
+        if "herb" in categories1 and "protein" in categories2:
+            synergies.append("Fresh herbs complement proteins (+3 pts)")
+            score_adj += 3
+        
+        # Total ingredient count check
+        total_ingredients = len(ingredients1) + len(ingredients2)
+        if total_ingredients > 20:
+            conflicts.append(f"Many ingredients ({total_ingredients}) - fusion may be complex (-5 pts)")
+            score_adj -= 5
+        
+        return score_adj, synergies, conflicts
     
-    def _generate_explanation(self, recipe1: Recipe, recipe2: Recipe, total_score: int) -> str:
+    def _generate_explanation(self, score: int, cuisine1: str, cuisine2: str) -> str:
         """Generate a human-readable explanation of the compatibility."""
-        
-        # Determine overall rating
-        if total_score >= 85:
-            rating = "🌟 PERFECT MATCH"
-            intro = "These recipes are destined to be combined!"
-        elif total_score >= 70:
-            rating = "✨ EXCELLENT"
-            intro = "Great fusion potential with complementary elements."
-        elif total_score >= 55:
-            rating = "👍 GOOD"
-            intro = "Solid combination with interesting possibilities."
-        elif total_score >= 40:
-            rating = "🤔 INTERESTING"
-            intro = "An experimental fusion that could surprise you."
-        elif total_score >= 25:
-            rating = "⚡ CHALLENGING"
-            intro = "Bold combination - for adventurous cooks!"
+        if score >= 85:
+            return f"🌟 Perfect Match! {cuisine1} and {cuisine2} are destined for fusion greatness!"
+        elif score >= 70:
+            return f"✨ Excellent compatibility! This {cuisine1}-{cuisine2} fusion will be delicious!"
+        elif score >= 55:
+            return f"👍 Good potential! With some creativity, this fusion can really shine."
+        elif score >= 40:
+            return f"🤔 Interesting challenge! This fusion requires careful balance."
+        elif score >= 25:
+            return f"⚡ Bold experiment! This unconventional fusion could be a wild card."
         else:
-            rating = "🎲 WILD CARD"
-            intro = "Unexpected pairing - creativity required!"
-        
-        # Build explanation
-        lines = [
-            f"{rating} - Compatibility Score: {total_score}/100",
-            "",
-            intro,
-            "",
-            f"Combining \"{recipe1.name}\" ({recipe1.cuisine}) with \"{recipe2.name}\" ({recipe2.cuisine}).",
-            "",
-            "Score Breakdown:",
-            f"  • Flavor Harmony: {self.score_breakdown['flavor']}/40",
-            f"  • Cooking Methods: {self.score_breakdown['method']}/25",
-            f"  • Cuisine Fusion: {self.score_breakdown['cuisine']}/20",
-            f"  • Ingredient Balance: {self.score_breakdown['ingredient']}/15",
-        ]
-        
-        return "\n".join(lines)
+            return f"🎲 Culinary adventure! This fusion pushes boundaries - proceed with creativity!"
     
     def analyze(self, recipe1: Recipe, recipe2: Recipe) -> dict:
         """
@@ -369,156 +326,137 @@ class CompatibilityAnalyzer:
             recipe2: Second Recipe object
             
         Returns:
-            Dictionary containing:
-            - score: 0-100 compatibility score
-            - synergies: List of positive compatibility factors
-            - conflicts: List of negative compatibility factors
-            - explanation: Human-readable summary
-            
+            Dictionary with:
+                - score: 0-100 compatibility score
+                - synergies: List of positive compatibility factors
+                - conflicts: List of potential issues
+                - explanation: Human-readable summary
+                
         Example:
-            >>> result = analyzer.analyze(chocolate_cake, chili_noodles)
-            >>> print(result['score'])  # 72
+            >>> analyzer = CompatibilityAnalyzer()
+            >>> result = analyzer.analyze(italian_pasta, thai_curry)
+            >>> print(result['score'])
+            72
             >>> print(result['synergies'])
-            ['🎯 Sweet + Spicy is a classic combo (+15 pts)', ...]
+            ['Sweet + Spicy creates exciting contrast! (+12 pts)', ...]
         """
-        self._reset()
+        base_score = 50  # Start at neutral
+        all_synergies = []
+        all_conflicts = []
         
-        # Run all analyses
-        flavor_score = self._analyze_flavor_compatibility(recipe1, recipe2)
-        method_score = self._analyze_method_compatibility(recipe1, recipe2)
-        cuisine_score = self._analyze_cuisine_fusion(recipe1, recipe2)
-        ingredient_score = self._analyze_ingredient_balance(recipe1, recipe2)
+        # 1. Analyze flavor compatibility
+        flavor_adj, flavor_syn, flavor_con = self._analyze_flavor_compatibility(
+            recipe1.flavor_profile or {},
+            recipe2.flavor_profile or {}
+        )
+        base_score += flavor_adj
+        all_synergies.extend(flavor_syn)
+        all_conflicts.extend(flavor_con)
         
-        # Store breakdown
-        self.score_breakdown["flavor"] = flavor_score
-        self.score_breakdown["method"] = method_score
-        self.score_breakdown["cuisine"] = cuisine_score
-        self.score_breakdown["ingredient"] = ingredient_score
+        # 2. Analyze cooking method compatibility
+        method_adj, method_syn, method_con = self._analyze_cooking_methods(
+            recipe1.cooking_methods,
+            recipe2.cooking_methods
+        )
+        base_score += method_adj
+        all_synergies.extend(method_syn)
+        all_conflicts.extend(method_con)
         
-        # Calculate total score (max 100)
-        total_score = min(flavor_score + method_score + cuisine_score + ingredient_score, 100)
+        # 3. Analyze cuisine fusion potential
+        cuisine_adj, cuisine_syn, cuisine_con = self._analyze_cuisine_fusion(
+            recipe1.cuisine,
+            recipe2.cuisine
+        )
+        base_score += cuisine_adj
+        all_synergies.extend(cuisine_syn)
+        all_conflicts.extend(cuisine_con)
+        
+        # 4. Analyze ingredient balance
+        ingredient_adj, ingredient_syn, ingredient_con = self._analyze_ingredient_balance(
+            recipe1.ingredients,
+            recipe2.ingredients
+        )
+        base_score += ingredient_adj
+        all_synergies.extend(ingredient_syn)
+        all_conflicts.extend(ingredient_con)
+        
+        # Clamp score to 0-100
+        final_score = max(0, min(100, base_score))
         
         # Generate explanation
-        explanation = self._generate_explanation(recipe1, recipe2, total_score)
+        explanation = self._generate_explanation(final_score, recipe1.cuisine, recipe2.cuisine)
         
         return {
-            "score": total_score,
-            "synergies": self.synergies.copy(),
-            "conflicts": self.conflicts.copy(),
-            "explanation": explanation,
-            "breakdown": self.score_breakdown.copy()
+            "score": final_score,
+            "synergies": all_synergies,
+            "conflicts": all_conflicts,
+            "explanation": explanation
         }
 
 
-# Test examples (run with: python -m services.compatibility)
+# Test examples
 if __name__ == "__main__":
     from services.parser import RecipeParser
     
     parser = RecipeParser()
     analyzer = CompatibilityAnalyzer()
     
-    # Test 1: Chocolate Cake + Chili Noodles (Sweet + Spicy)
-    chocolate_cake = """
-    Chocolate Lava Cake
+    # Test recipes
+    italian = """
+    Classic Pasta Carbonara
     
     Ingredients:
-    4 oz dark chocolate
-    1/2 cup butter
-    1 cup powdered sugar
-    2 eggs
-    6 tbsp flour
-    1 tsp vanilla extract
-    
-    Instructions:
-    1. Melt chocolate and butter.
-    2. Whisk in sugar, eggs, flour.
-    3. Bake at 425°F for 12 minutes.
-    """
-    
-    chili_noodles = """
-    Spicy Chili Oil Noodles
-    
-    Ingredients:
-    8 oz noodles
-    3 tbsp chili oil
-    2 tbsp soy sauce
+    8 oz spaghetti
+    4 oz pancetta
+    3 egg yolks
+    1 cup parmesan cheese
     2 cloves garlic
-    1 tsp sesame oil
+    Black pepper to taste
     
     Instructions:
-    1. Boil noodles until done.
-    2. Sauté garlic in sesame oil.
-    3. Toss with chili oil and soy sauce.
+    1. Boil pasta until al dente.
+    2. Fry pancetta until crispy.
+    3. Mix egg yolks with parmesan.
+    4. Toss hot pasta with pancetta.
+    5. Add egg mixture, tossing quickly.
     """
     
-    recipe1 = parser.parse_recipe(chocolate_cake)
-    recipe2 = parser.parse_recipe(chili_noodles)
+    thai = """
+    Pad Thai
     
-    print("=" * 60)
-    print("TEST 1: Chocolate Cake + Chili Noodles")
-    print("=" * 60)
+    Ingredients:
+    8 oz rice noodles
+    2 tbsp fish sauce
+    2 tbsp soy sauce
+    1 tbsp sugar
+    2 eggs
+    1 cup bean sprouts
+    4 cloves garlic
+    1/4 cup peanuts
+    2 Thai chilies
+    
+    Instructions:
+    1. Soak rice noodles in warm water.
+    2. Heat wok over high heat.
+    3. Stir-fry garlic and chilies.
+    4. Add eggs, scramble quickly.
+    5. Add noodles and sauce.
+    6. Toss with bean sprouts and peanuts.
+    """
+    
+    recipe1 = parser.parse_recipe(italian)
+    recipe2 = parser.parse_recipe(thai)
     
     result = analyzer.analyze(recipe1, recipe2)
     
-    print(result["explanation"])
-    print("\n✅ SYNERGIES:")
-    for s in result["synergies"]:
-        print(f"  {s}")
-    print("\n❌ CONFLICTS:")
-    for c in result["conflicts"]:
-        print(f"  {c}")
-    
-    # Test 2: Italian + Mexican fusion
-    pasta = """
-    Creamy Tomato Pasta
-    
-    Ingredients:
-    1 lb pasta
-    2 cups tomato sauce
-    1 cup cream
-    1/2 cup parmesan
-    3 cloves garlic
-    Fresh basil
-    
-    Instructions:
-    1. Boil pasta al dente.
-    2. Sauté garlic, add tomato sauce.
-    3. Stir in cream and parmesan.
-    4. Toss with pasta and basil.
-    """
-    
-    tacos = """
-    Street Tacos
-    
-    Ingredients:
-    1 lb beef
-    8 corn tortillas
-    1 onion, diced
-    Fresh cilantro
-    2 limes
-    Salsa verde
-    
-    Instructions:
-    1. Sear beef until browned.
-    2. Chop into small pieces.
-    3. Warm tortillas on grill.
-    4. Top with beef, onion, cilantro, lime.
-    """
-    
-    recipe3 = parser.parse_recipe(pasta)
-    recipe4 = parser.parse_recipe(tacos)
-    
-    print("\n" + "=" * 60)
-    print("TEST 2: Italian Pasta + Mexican Tacos")
     print("=" * 60)
-    
-    result2 = analyzer.analyze(recipe3, recipe4)
-    
-    print(result2["explanation"])
-    print("\n✅ SYNERGIES:")
-    for s in result2["synergies"]:
-        print(f"  {s}")
-    print("\n❌ CONFLICTS:")
-    for c in result2["conflicts"]:
-        print(f"  {c}")
-
+    print(f"COMPATIBILITY ANALYSIS: {recipe1.name} × {recipe2.name}")
+    print("=" * 60)
+    print(f"\nScore: {result['score']}/100")
+    print(f"\n{result['explanation']}")
+    print("\n✅ Synergies:")
+    for syn in result['synergies']:
+        print(f"  • {syn}")
+    print("\n⚠️ Conflicts:")
+    for con in result['conflicts']:
+        print(f"  • {con}")

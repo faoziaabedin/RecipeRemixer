@@ -146,8 +146,7 @@ Thumbs.db
 
 # Project specific
 data/*.csv
-data/*.json
-!data/.gitkeep
+data/history.json  # Don't commit user history, but keep flavor_profiles.json
 *.pkl
 *.pickle
 
